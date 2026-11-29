@@ -123,8 +123,8 @@ impl Camera {
     }
 
     fn ray_color_simd(ray: &RayS, depth: f32x16, active: f32x16, scene: &Scene) -> ColorS {
-        let active = active & depth.simd_gt(f32x16::ZERO);
-        if active == f32x16::ZERO {
+        let cur_active = active & depth.simd_gt(f32x16::ZERO);
+        if cur_active == f32x16::ZERO {
             return ColorS::new_zero();
         }
        
@@ -140,10 +140,10 @@ impl Camera {
                     f32x16::ONE,
                     f32x16::ZERO
                 );
-                did_scattered |= scene.get_mat(mat as usize).scatter_simd(&ray, &hit, &mut attenuation, &mut scattered) & cur_mat;
+                did_scattered |= scene.get_mat(mat as usize).scatter_simd(&ray, &hit, &mut attenuation, &mut scattered) & cur_mat & hit.hit_mask;
             }
             if did_scattered != f32x16::ZERO {
-                return attenuation * Self::ray_color_simd(&scattered, depth - f32x16::ONE, active, scene);
+                return attenuation * Self::ray_color_simd(&scattered, depth - f32x16::ONE, cur_active, scene);
             }
             return ColorS::new_zero();
         }
@@ -251,6 +251,9 @@ impl Camera {
             .for_each(|(chunk_idx, chunk)| {
                 let idx = chunk_idx * 16;
                 let j = idx / self.image_width as usize;
+
+                eprint!("Processing chunk: {}", chunk_idx);
+                io::stderr().flush().unwrap();
                 
                 let mut js: [f32; 16] = [0.0; 16];
                 let mut is: [f32; 16] = [0.0; 16];
