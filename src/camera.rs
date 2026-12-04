@@ -122,35 +122,63 @@ impl Camera {
         Color::new(1.0, 1.0, 1.0) * (1.0 - a) + Color::new(0.5, 0.7, 1.0) * a
     }
 
-    fn ray_color_simd(ray: &RayS, depth: f32x16, active: f32x16, scene: &Scene) -> ColorS {
-        let cur_active = active & depth.simd_gt(f32x16::ZERO);
-        if cur_active == f32x16::ZERO {
-            return ColorS::new_zero();
-        }
-       
-        let hit = scene.hit_simd(&ray, IntervalS::new(f32x16::splat(0.001), f32x16::splat(INF)));
-        if hit.hit_mask != f32x16::ZERO {
-            let mut scattered = RayS::default();
-            let mut attenuation = ColorS::new_zero();
-
-            let hit_mats_unique = HashSet::from(hit.mat_idx.to_array());
-            let mut did_scattered = f32x16::ZERO;
-            for mat in hit_mats_unique {
-                let cur_mat = hit.mat_idx.simd_eq(u32x16::splat(mat)).select(
-                    f32x16::ONE,
-                    f32x16::ZERO
-                );
-                did_scattered |= scene.get_mat(mat as usize).scatter_simd(&ray, &hit, &mut attenuation, &mut scattered) & cur_mat & hit.hit_mask;
-            }
-            if did_scattered != f32x16::ZERO {
-                return attenuation * Self::ray_color_simd(&scattered, depth - f32x16::ONE, cur_active, scene);
-            }
+    fn ray_color_simd(ray: &RayS, depth: u32, scene: &Scene) -> ColorS {
+        if depth <= 0 {
             return ColorS::new_zero();
         }
 
+        // sky calculation
         let unit_direction = ray.direction().unit();
         let a = (unit_direction.y + f32x16::splat(1.0)) * 0.5;
-        ColorS::new(f32x16::ONE, f32x16::ONE, f32x16::ONE) * (f32x16::ONE - a) + ColorS::new(f32x16::splat(0.5), f32x16::splat(0.7), f32x16::splat(1.0)) * a
+        let sky_color = ColorS::new(f32x16::ONE, f32x16::ONE, f32x16::ONE) * (f32x16::ONE - a)
+            + ColorS::new(f32x16::splat(0.5), f32x16::splat(0.7), f32x16::splat(1.0)) * a;
+
+        let hit = scene.hit_simd(
+            &ray,
+            IntervalS::new(f32x16::splat(0.001), f32x16::splat(INF)),
+        );
+
+        if hit.hit_mask == f32x16::ZERO {
+            return sky_color;
+        }
+
+        let mut scattered = ray.clone();
+        let mut attenuation = ColorS::new_zero();
+
+        let unique_mats = HashSet::from(hit.mat_idx.to_array());
+        let mut did_scattered = f32x16::ZERO;
+        for mat in unique_mats {
+            let mut cur_lanes = hit
+                .mat_idx
+                .simd_eq(u32x16::splat(mat))
+                .select(f32x16::ONE, f32x16::ZERO);
+            cur_lanes &= hit.hit_mask;
+
+            let tmp_atten = ColorS::new_zero();
+            let tmp_scat = ray.clone();
+
+            did_scattered = scene.get_mat(mat as usize).scatter_simd(
+                &ray,
+                &hit,
+                &mut attenuation,
+                &mut scattered,
+            );
+
+            attenuation = cur_lanes.select(tmp_atten, attenuation);
+            scattered = cur_lanes.select(tmp_scat, scattered);
+
+            did_scattered |= cur_lanes;
+        }
+
+        let hit_no_scat = hit.hit_mask.select(ColorS::new_zero(), sky_color);
+
+        if did_scattered == f32x16::ZERO {
+            return hit_no_scat;
+        }
+
+        let bounced = attenuation * Self::ray_color_simd(&scattered, depth - 1, scene);
+
+        did_scattered.select(bounced, hit_no_scat)
     }
 
     fn get_ray(&self, i: u32, j: u32) -> Ray {
@@ -174,10 +202,12 @@ impl Camera {
         let pixel_sample = Vec3S::from_vec(self.pixel00_loc)
             + Vec3S::from_vec(self.pixel_delta_u) * (i + offset.x)
             + Vec3S::from_vec(self.pixel_delta_v) * (j + offset.y);
-        let ray_origin = f32x16::splat(self.defocus_angle).simd_le(f32x16::ZERO).select(
-            PointS::from_vec(self.center),
-            self.defocus_disk_sample_simd()
-        );
+        let ray_origin = f32x16::splat(self.defocus_angle)
+            .simd_le(f32x16::ZERO)
+            .select(
+                PointS::from_vec(self.center),
+                self.defocus_disk_sample_simd(),
+            );
         let ray_direction = pixel_sample - ray_origin;
         RayS::new(ray_origin, ray_direction)
     }
@@ -189,7 +219,9 @@ impl Camera {
 
     fn defocus_disk_sample_simd(&self) -> PointS {
         let p = Vec3S::random_in_unit_disk();
-        PointS::from_vec(self.center) + Vec3S::from_vec(self.defocus_disk_u) * p.x + Vec3S::from_vec(self.defocus_disk_v) * p.y
+        PointS::from_vec(self.center)
+            + Vec3S::from_vec(self.defocus_disk_u) * p.x
+            + Vec3S::from_vec(self.defocus_disk_v) * p.y
     }
 
     fn sample_square() -> Vec3 {
@@ -197,7 +229,11 @@ impl Camera {
     }
 
     fn sample_square_simd() -> Vec3S {
-        Vec3S::new(f32x16::splat(random_double() - 0.5), f32x16::splat(random_double() - 0.5), f32x16::ZERO)
+        Vec3S::new(
+            f32x16::splat(random_double() - 0.5),
+            f32x16::splat(random_double() - 0.5),
+            f32x16::ZERO,
+        )
     }
 
     // single threaded
@@ -246,15 +282,16 @@ impl Camera {
         println!("P3\n{} {}\n255", self.image_width, self.image_height);
         let mut pixels_out: Vec<Color> =
             vec![Color::new_zero(); (self.image_width * self.image_height) as usize];
-        pixels_out.par_chunks_mut(16)
+        pixels_out
+            .par_chunks_mut(16)
             .enumerate()
             .for_each(|(chunk_idx, chunk)| {
                 let idx = chunk_idx * 16;
                 let j = idx / self.image_width as usize;
 
-                eprint!("Processing chunk: {}", chunk_idx);
-                io::stderr().flush().unwrap();
-                
+                //eprint!("Processing chunk: {}", chunk_idx);
+                //io::stderr().flush().unwrap();
+
                 let mut js: [f32; 16] = [0.0; 16];
                 let mut is: [f32; 16] = [0.0; 16];
                 let mut cur = 0;
@@ -266,7 +303,7 @@ impl Camera {
                         cur += 1;
                     }
                     for i in stop..16 {
-                        js[cur] = (j+1) as f32;
+                        js[cur] = (j + 1) as f32;
                         is[cur] = ((idx as u32 + i) % self.image_width) as f32;
                         cur += 1;
                     }
@@ -278,17 +315,20 @@ impl Camera {
                         cur += 1;
                     }
                 }
-                
+
                 let mut pixel_color = ColorS::new_zero();
                 for _ in 0..self.samples_per_pixel {
                     let r = self.get_ray_simd(f32x16::new(is), f32x16::new(js));
-                    pixel_color += Self::ray_color_simd(&r, f32x16::splat(self.max_depth as f32), f32x16::ONE, scene);
+                    pixel_color += Self::ray_color_simd(&r, self.max_depth, scene);
                 }
+                let scale = f32x16::splat(self.pixel_samples_scale);
+                pixel_color *= ColorS::new(scale, scale, scale);
+
                 let colors = pixel_color.to_arr();
                 for (local_idx, item) in chunk.iter_mut().enumerate() {
                     *item = colors[local_idx];
                 }
-            }); 
+            });
         for col in pixels_out {
             write_color(&col);
         }
