@@ -3,7 +3,7 @@
 use rand;
 use std::{array, fmt, ops};
 use std::array::from_fn;
-use wide::{Select, f32x16};
+use wide::{Select, f32x16, u32x16};
 
 use crate::utility::{PI, random_double_range};
 use crate::vec::Vec3;
@@ -22,6 +22,16 @@ impl Select<Vec3S> for f32x16 {
             x: self.select(if_true.x, if_false.x),
             y: self.select(if_true.y, if_false.y),
             z: self.select(if_true.z, if_false.z)
+        }
+    }
+}
+
+impl Select<Vec3S> for u32x16 {
+    fn select(self, if_true: Vec3S, if_false: Vec3S) -> Vec3S {
+        Vec3S { 
+            x: self.select(if_true.x, if_false.x),
+            y: self.select(if_true.y, if_false.y),
+            z: self.select(if_true.z, if_false.z) 
         }
     }
 }
@@ -105,7 +115,7 @@ impl Vec3S {
     }
 
     pub fn reflect(v: Self, n: Self) -> Self {
-        v - (n * v.dot(n)) * f32x16::splat(2.0)
+        v - n * (v.dot(n) * f32x16::splat(2.0))
     }
 
     pub fn refract(uv: Self, n: Self, etai_over_etat: f32x16) -> Self {

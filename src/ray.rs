@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use wide::{Select, f32x16};
+use wide::{Select, f32x16, u32x16};
 
 use crate::{vec::{Point, Vec3}, vec_simd::{PointS, Vec3S}};
 
@@ -47,11 +47,19 @@ impl Select<RayS> for f32x16 {
     fn select(self, if_true: RayS, if_false: RayS) -> RayS {
         RayS {
             origin: self.select(if_true.origin, if_false.origin),
-            direction: self.select(if_true.origin, if_false.origin)
+            direction: self.select(if_true.direction, if_false.direction)
         }
     }
 }
 
+impl Select<RayS> for u32x16 {
+    fn select(self, if_true: RayS, if_false: RayS) -> RayS {
+        RayS {
+            origin: self.select(if_true.origin, if_false.origin),
+            direction: self.select(if_true.direction, if_false.direction)
+        }
+    }
+}
 impl RayS {
     pub fn new(origin: PointS, direction: Vec3S) -> Self {
         Self {

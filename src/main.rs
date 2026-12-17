@@ -98,5 +98,5 @@ fn main() {
 
     let now = Instant::now();
     cam.render_faster(&scene);
-    eprint!("Time taken to render: {} seconds", now.elapsed().as_secs());
+    eprintln!("Time taken to render: {} seconds\n", now.elapsed().as_secs());
 }

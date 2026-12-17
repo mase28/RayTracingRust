@@ -66,7 +66,7 @@ impl Material for Lambertian {
             Vec3S::from_vec(self.albedo),
             *attenuation
         );
-        f32x16::ONE
+        f32x16::splat(f32::from_bits(u32::MAX))
     }
 }
 
@@ -167,7 +167,7 @@ impl Material for Dialectric {
             ColorS::new(f32x16::ONE, f32x16::ONE, f32x16::ONE),
             *attenuation
         );
-        let ri = rec.front_face.simd_eq(f32x16::ONE).select(
+        let ri = rec.front_face.select(
             f32x16::splat(1.0 / self.refraction_index), 
             f32x16::splat(self.refraction_index)
         );
@@ -188,7 +188,7 @@ impl Material for Dialectric {
             RayS::new(rec.p, direction),
             *scattered
         );
-        f32x16::ONE
+        f32x16::splat(f32::from_bits(u32::MAX))
     }
 }
 

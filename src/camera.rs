@@ -1,5 +1,5 @@
 use rand::rand_core::utils::Word;
-use wide::{f32x16, u32x16};
+use wide::{f32x16, u32x16, bytemuck};
 
 use crate::color::{Color, ColorS, write_color};
 //use crate::hittable::{HitRecord, Hittable, HittableList};
@@ -13,6 +13,7 @@ use myvec::{Point, Vec3};
 use rayon::{collections, prelude::*};
 use std::collections::HashSet;
 use std::io::{self, Write};
+use std::ops::Neg;
 use std::vec::Vec;
 
 pub struct CameraConfig {
@@ -122,7 +123,7 @@ impl Camera {
         Color::new(1.0, 1.0, 1.0) * (1.0 - a) + Color::new(0.5, 0.7, 1.0) * a
     }
 
-    fn ray_color_simd(ray: &RayS, depth: u32, scene: &Scene) -> ColorS {
+    fn ray_color_simd(ray: &RayS, active: f32x16, depth: u32, scene: &Scene) -> ColorS {
         if depth <= 0 {
             return ColorS::new_zero();
         }
@@ -138,45 +139,51 @@ impl Camera {
             IntervalS::new(f32x16::splat(0.001), f32x16::splat(INF)),
         );
 
-        if hit.hit_mask == f32x16::ZERO {
+        let alive = hit.hit_mask & active;
+        if alive.none() {
             return sky_color;
         }
 
         let mut scattered = ray.clone();
         let mut attenuation = ColorS::new_zero();
 
-        let unique_mats = HashSet::from(hit.mat_idx.to_array());
+        let mat_array = hit.mat_idx.to_array();
+        let mut active_mats = alive.to_bitmask();
         let mut did_scattered = f32x16::ZERO;
-        for mat in unique_mats {
-            let mut cur_lanes = hit
-                .mat_idx
-                .simd_eq(u32x16::splat(mat))
-                .select(f32x16::ONE, f32x16::ZERO);
-            cur_lanes &= hit.hit_mask;
+        while active_mats != 0 {
+            let cur_mat_idx = active_mats.trailing_zeros();
+            let cur_mat = mat_array[cur_mat_idx as usize];
 
-            let tmp_atten = ColorS::new_zero();
-            let tmp_scat = ray.clone();
+            let cur_mats = bytemuck::cast::<u32x16,f32x16>(hit.mat_idx.simd_eq(u32x16::splat(cur_mat)));
+            let cur_lanes = cur_mats & alive;
 
-            did_scattered = scene.get_mat(mat as usize).scatter_simd(
+            let mut tmp_atten = ColorS::new_zero();
+            let mut tmp_scat = ray.clone();
+            
+            let tmp_did_scat = scene.get_mat(cur_mat as usize).scatter_simd(
                 &ray,
                 &hit,
-                &mut attenuation,
-                &mut scattered,
+                &mut tmp_atten,
+                &mut tmp_scat
             );
 
             attenuation = cur_lanes.select(tmp_atten, attenuation);
             scattered = cur_lanes.select(tmp_scat, scattered);
 
-            did_scattered |= cur_lanes;
+            did_scattered |= cur_lanes & tmp_did_scat;
+            active_mats &= !cur_lanes.to_bitmask();
         }
-
+        
+        // for testing 
+        //let magenta = ColorS::new(f32x16::ONE, f32x16::ZERO, f32x16::ONE);
+        //let hit_no_scat = hit.hit_mask.select(magenta, sky_color); 
         let hit_no_scat = hit.hit_mask.select(ColorS::new_zero(), sky_color);
 
-        if did_scattered == f32x16::ZERO {
+        if did_scattered.none() {
             return hit_no_scat;
         }
 
-        let bounced = attenuation * Self::ray_color_simd(&scattered, depth - 1, scene);
+        let bounced = attenuation * Self::ray_color_simd(&scattered, did_scattered, depth - 1, scene);
 
         did_scattered.select(bounced, hit_no_scat)
     }
@@ -319,7 +326,7 @@ impl Camera {
                 let mut pixel_color = ColorS::new_zero();
                 for _ in 0..self.samples_per_pixel {
                     let r = self.get_ray_simd(f32x16::new(is), f32x16::new(js));
-                    pixel_color += Self::ray_color_simd(&r, self.max_depth, scene);
+                    pixel_color += Self::ray_color_simd(&r, f32x16::splat(f32::from_bits(u32::MAX)), self.max_depth, scene);
                 }
                 let scale = f32x16::splat(self.pixel_samples_scale);
                 pixel_color *= ColorS::new(scale, scale, scale);
